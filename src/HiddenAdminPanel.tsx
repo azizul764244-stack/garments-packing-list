@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Crown,
+  Download,
   Edit3,
   FolderOpen,
   KeyRound,
@@ -1285,6 +1286,26 @@ export default function HiddenAdminPanel({
                 {savingSettings ? 'Saving...' : 'Save Settings'}
               </button>
             </form>
+
+            <div className="mt-6 pt-5 border-t border-slate-200 space-y-2.5">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                GitHub ও লাইভ হোস্টিং (Single index.html)
+              </h3>
+              <p className="text-xs text-slate-600">
+                সব কোড, ডিজাইন, Firebase কনফিগ এবং কাস্টম লোগো সহ মাত্র ১টি <code className="font-mono bg-slate-100 px-1 rounded">index.html</code> ফাইল ডাউনলোড করে সরাসরি GitHub বা Firebase Hosting-এ আপলোড করতে পারবেন।
+              </p>
+              <a
+                href="/api/download-single-html"
+                download="index.html"
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold rounded-lg shadow-sm transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                GitHub-এর জন্য ১টি index.html ডাউনলোড করুন
+              </a>
+              <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2">
+                নোট: GitHub Pages বা নতুন ডোমেইনে আপলোড করলে Firebase Console &gt; Authentication &gt; Settings &gt; Authorized domains-এ আপনার নতুন ডোমেইনটি যোগ করে দেবেন।
+              </p>
+            </div>
           </section>
         )}
 

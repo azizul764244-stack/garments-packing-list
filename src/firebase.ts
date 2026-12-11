@@ -876,6 +876,9 @@ function sanitizePayload(data: PackingListDataPayload): PackingListDataPayload {
       for (const col of columns) {
         clean[col.id] = clampStr(r[col.id], 60);
       }
+      if (r.__t === '1' || r.__t === '2') {
+        clean.__t = r.__t;
+      }
       return clean;
     });
 

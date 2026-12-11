@@ -66,65 +66,28 @@ import type {
   UserProfileRecord,
 } from './firebase';
 
-const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'];
+const DEFAULT_SIZES = ['S', 'M', 'L', 'XL', 'XXL'] as const;
+const SIZE_COL_KEYS = ['s', 'm', 'l', 'xl', 'xxl'] as const;
 
-const SIZE_HEADER_COLORS = [
-  '#86EFAC',
-  '#2DD4BF',
-  '#60A5FA',
-  '#A78BFA',
-  '#F472B6',
-  '#FBBF24',
-  '#34D399',
-  '#38BDF8',
-  '#FB7185',
-  '#A3E635',
+const PACKING_TABLE_COLUMNS: ColumnDefRecord[] = [
+  { id: 'gw', label: 'G.W', headerBg: '#1D4ED8' },
+  { id: 'nw', label: 'N.W', headerBg: '#1D4ED8' },
+  { id: 'ctnNo', label: 'CTN NO', headerBg: '#1D4ED8' },
+  { id: 'ctn', label: 'CTN', headerBg: '#1D4ED8' },
+  { id: 's', label: 'S', headerBg: '#1D4ED8', isSize: true },
+  { id: 'm', label: 'M', headerBg: '#1D4ED8', isSize: true },
+  { id: 'l', label: 'L', headerBg: '#1D4ED8', isSize: true },
+  { id: 'xl', label: 'XL', headerBg: '#1D4ED8', isSize: true },
+  { id: 'xxl', label: 'XXL', headerBg: '#1D4ED8', isSize: true },
+  { id: 'total', label: 'TOTAL', headerBg: '#1D4ED8' },
 ];
 
-const EXTRA_COLUMN_COLORS = [
-  '#FBBF24',
-  '#34D399',
-  '#38BDF8',
-  '#F472B6',
-  '#A3E635',
-  '#FB7185',
-  '#818CF8',
-  '#2DD4BF',
-  '#FDBA74',
-];
-
-function buildColumnsForSizes(sizes: string[]): ColumnDefRecord[] {
-  const prefix: ColumnDefRecord[] = [
-    { id: 'color', label: 'COLOR', headerBg: '#FB923C' },
-    { id: 'gw', label: 'G.W', headerBg: '#4ADE80' },
-    { id: 'nw', label: 'N.W', headerBg: '#C084FC' },
-    { id: 'ctnNo', label: 'CTN NO', headerBg: '#EAB308' },
-    { id: 'ctn', label: 'CTN', headerBg: '#FEF08A' },
-  ];
-
-  const sizeCols: ColumnDefRecord[] = sizes.map((sz, idx) => ({
-    id: `size_${idx}`,
-    label: sz,
-    headerBg: SIZE_HEADER_COLORS[idx % SIZE_HEADER_COLORS.length],
-    isSize: true,
-    editableHeader: true,
-  }));
-
-  const suffix: ColumnDefRecord[] = [
-    { id: 'total', label: 'TOTAL', headerBg: '#F87171' },
-  ];
-
-  return [...prefix, ...sizeCols, ...suffix];
-}
-
-const NON_SUM_COLUMN_IDS = new Set(['color', 'ctnNo']);
 const MIN_ZOOM = 50;
 const MAX_ZOOM = 300;
 const ZOOM_STEP = 10;
-const MIN_ROWS = 1;
-const MAX_ROWS = 50;
-const MIN_COLS = 2;
-const MAX_COLS = 20;
+const MIN_TABLE_ROWS = 1;
+const MAX_TABLE_ROWS = 25;
+const DEFAULT_TABLE_ROWS = 8;
 
 type PackingRow = Record<string, string>;
 
@@ -137,22 +100,12 @@ interface HeaderInfo {
   color: string;
 }
 
-interface SizeQtyBoxData {
-  qty: string[];
-  ctn: string[];
-}
-
 interface SheetState {
   activeRecordId: string;
   zoom: number;
-  sizes: string[];
-  columns: ColumnDefRecord[];
-  rowCount: number;
   header: HeaderInfo;
-  sizeQty: SizeQtyBoxData;
-  rows: PackingRow[];
-  totalRow: PackingRow;
-  totalDashRow: PackingRow;
+  rows1: PackingRow[];
+  rows2: PackingRow[];
   localUpdatedAtMs: number;
 }
 
@@ -198,52 +151,153 @@ interface ParsedPackingListResponse {
   error?: string;
 }
 
-const DRAFT_STORAGE_KEY = 'a4-packing-list-draft-v4';
+const DRAFT_STORAGE_KEY = 'a4-packing-list-draft-v5';
 const HISTORY_STORAGE_KEY = 'a4-packing-list-history-v4';
 const PENDING_REF_CODE_KEY = 'gsw_pending_refer_code_v1';
 
-const createEmptyRow = (columns: ColumnDefRecord[]): PackingRow => {
-  const row: PackingRow = {};
-  for (const col of columns) {
-    row[col.id] = '';
-  }
-  return row;
-};
+const createEmptyRow = (): PackingRow => ({
+  gw: '',
+  nw: '',
+  ctnNo: '',
+  ctn: '',
+  s: '',
+  m: '',
+  l: '',
+  xl: '',
+  xxl: '',
+  total: '',
+});
 
-const createInitialState = (rowCount = 15, blankSizeSummary = false): SheetState => {
-  const sizes = [...DEFAULT_SIZES];
-  const columns = buildColumnsForSizes(sizes);
-  return {
-    activeRecordId: '',
-    zoom: 100,
-    sizes,
-    columns,
-    rowCount,
-    header: {
-      buyer: '',
-      order: '',
-      style: '',
-      shipQty: '',
-      po: '',
-      color: '',
-    },
-    sizeQty: {
-      qty: blankSizeSummary ? ['', '', '', '', ''] : ['100', '200', '300', '400', '500'],
-      ctn: blankSizeSummary ? ['', '', '', '', ''] : ['10', '20', '30', '40', '50'],
-    },
-    rows: Array.from({ length: rowCount }, () => createEmptyRow(columns)),
-    totalRow: createEmptyRow(columns),
-    totalDashRow: createEmptyRow(columns),
-    localUpdatedAtMs: 0,
-  };
-};
+const createInitialState = (
+  rowCount1 = DEFAULT_TABLE_ROWS,
+  rowCount2 = DEFAULT_TABLE_ROWS
+): SheetState => ({
+  activeRecordId: '',
+  zoom: 100,
+  header: {
+    buyer: '',
+    order: '',
+    style: '',
+    shipQty: '',
+    po: '',
+    color: '',
+  },
+  rows1: Array.from({ length: rowCount1 }, () => createEmptyRow()),
+  rows2: Array.from({ length: rowCount2 }, () => createEmptyRow()),
+  localUpdatedAtMs: 0,
+});
 
 function formatSum(val: number): string {
   if (Number.isInteger(val)) return String(val);
   return val.toFixed(2).replace(/\.?0+$/, '');
 }
 
-function readFileAsBase64(file: File): Promise<{ mimeType: string; base64Data: string }> {
+function cleanNumericStr(raw: unknown): string {
+  const s = String(raw ?? '').replace(/,/g, '').trim();
+  if (!s) return '';
+  const match = s.match(/-?\d+(\.\d+)?/);
+  return match ? match[0] : '';
+}
+
+function computeTableRows(rows: PackingRow[]): {
+  computed: PackingRow[];
+  totalCtn: number;
+  totalQty: number;
+  hasAnyCtn: boolean;
+  hasAnyTotal: boolean;
+} {
+  let runningEnd = 0;
+  let totalCtn = 0;
+  let totalQty = 0;
+  let hasAnyCtn = false;
+  let hasAnyTotal = false;
+
+  const computed = rows.map((row) => {
+    const rawCtn = (row.ctn ?? '').trim();
+    const ctnNum = rawCtn === '' ? NaN : Number(rawCtn);
+    const hasValidCtn = rawCtn !== '' && !Number.isNaN(ctnNum) && ctnNum > 0;
+
+    let ctnNo = '';
+    if (hasValidCtn) {
+      const ctnCount = Math.floor(ctnNum);
+      if (ctnCount > 0) {
+        const start = runningEnd + 1;
+        const end = start + ctnCount - 1;
+        runningEnd = end;
+        ctnNo = start === end ? `${start}` : `${start}-${end}`;
+      }
+      hasAnyCtn = true;
+      totalCtn += ctnNum;
+    }
+
+    let sizeSum = 0;
+    let hasAnySize = false;
+    for (const key of SIZE_COL_KEYS) {
+      const vStr = (row[key] ?? '').trim();
+      if (vStr !== '') {
+        const n = Number(vStr);
+        if (!Number.isNaN(n)) {
+          hasAnySize = true;
+          sizeSum += n;
+        }
+      }
+    }
+
+    let rowTotalStr = '';
+    if (hasValidCtn && hasAnySize) {
+      const rowTotal = ctnNum * sizeSum;
+      hasAnyTotal = true;
+      totalQty += rowTotal;
+      rowTotalStr = formatSum(rowTotal);
+    }
+
+    return {
+      ...row,
+      ctnNo,
+      total: rowTotalStr,
+    };
+  });
+
+  return { computed, totalCtn, totalQty, hasAnyCtn, hasAnyTotal };
+}
+
+function normalizeRowRecord(r: Record<string, string>): PackingRow {
+  const row = createEmptyRow();
+  row.gw = String(r.gw ?? '');
+  row.nw = String(r.nw ?? '');
+  row.ctnNo = String(r.ctnNo ?? '');
+  row.ctn = String(r.ctn ?? '');
+  row.s = String(r.s ?? r.size_0 ?? '');
+  row.m = String(r.m ?? r.size_1 ?? '');
+  row.l = String(r.l ?? r.size_2 ?? '');
+  row.xl = String(r.xl ?? r.size_3 ?? '');
+  row.xxl = String(r.xxl ?? r.size_4 ?? '');
+  row.total = String(r.total ?? '');
+  return row;
+}
+
+function splitPayloadRows(rows: Record<string, string>[]): {
+  rows1: PackingRow[];
+  rows2: PackingRow[];
+} {
+  const r1: PackingRow[] = [];
+  const r2: PackingRow[] = [];
+  for (const raw of rows) {
+    if (raw.__t === '2') {
+      r2.push(normalizeRowRecord(raw));
+    } else {
+      r1.push(normalizeRowRecord(raw));
+    }
+  }
+  while (r1.length < DEFAULT_TABLE_ROWS) r1.push(createEmptyRow());
+  while (r2.length < DEFAULT_TABLE_ROWS) r2.push(createEmptyRow());
+  return {
+    rows1: r1.slice(0, MAX_TABLE_ROWS),
+    rows2: r2.slice(0, MAX_TABLE_ROWS),
+  };
+}
+
+function readRawFileAsBase64(file: File): Promise<{ mimeType: string; base64Data: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -260,7 +314,76 @@ function readFileAsBase64(file: File): Promise<{ mimeType: string; base64Data: s
   });
 }
 
+function readFileAsBase64(file: File): Promise<{ mimeType: string; base64Data: string }> {
+  const isPdf =
+    file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  const isImage =
+    !isPdf &&
+    (file.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|bmp|gif|heic|heif)$/i.test(file.name));
+
+  if (!isImage) {
+    return readRawFileAsBase64(file);
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const MAX_DIM = 1024;
+        let targetWidth = img.naturalWidth || img.width;
+        let targetHeight = img.naturalHeight || img.height;
+
+        if (targetWidth > MAX_DIM || targetHeight > MAX_DIM) {
+          const scale = MAX_DIM / Math.max(targetWidth, targetHeight);
+          targetWidth = Math.max(1, Math.round(targetWidth * scale));
+          targetHeight = Math.max(1, Math.round(targetHeight * scale));
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          readRawFileAsBase64(file).then(resolve, reject);
+          return;
+        }
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetWidth, targetHeight);
+        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const commaIdx = dataUrl.indexOf(',');
+        const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        URL.revokeObjectURL(objectUrl);
+        resolve({ mimeType: 'image/jpeg', base64Data });
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        readRawFileAsBase64(file).then(resolve, reject);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      readRawFileAsBase64(file).then(resolve, reject);
+    };
+    img.src = objectUrl;
+  });
+}
+
 function buildPayloadFromState(s: SheetState): PackingListDataPayload {
+  const t1 = computeTableRows(s.rows1);
+  const t2 = computeTableRows(s.rows2);
+  const combinedRows: Record<string, string>[] = [
+    ...t1.computed.map((r) => ({ ...r, __t: '1' })),
+    ...t2.computed.map((r) => ({ ...r, __t: '2' })),
+  ].slice(0, 50);
+
+  const combinedCtn = t1.totalCtn + t2.totalCtn;
+  const combinedTotal = t1.totalQty + t2.totalQty;
+
   return {
     style: s.header.style,
     po: s.header.po,
@@ -268,14 +391,18 @@ function buildPayloadFromState(s: SheetState): PackingListDataPayload {
     order: s.header.order,
     shipQty: s.header.shipQty,
     color: s.header.color,
-    rowCount: s.rowCount,
-    sizes: s.sizes,
-    sizeQtyValues: s.sizeQty.qty,
-    sizeCtnValues: s.sizeQty.ctn,
-    columns: s.columns,
-    rows: s.rows,
-    totalRow: s.totalRow,
-    totalDashRow: s.totalDashRow,
+    rowCount: combinedRows.length,
+    sizes: [...DEFAULT_SIZES],
+    sizeQtyValues: ['', '', '', '', ''],
+    sizeCtnValues: ['', '', '', '', ''],
+    columns: PACKING_TABLE_COLUMNS,
+    rows: combinedRows,
+    totalRow: {
+      ctnNo: 'TOTAL',
+      ctn: t1.hasAnyCtn || t2.hasAnyCtn ? formatSum(combinedCtn) : '',
+      total: t1.hasAnyTotal || t2.hasAnyTotal ? formatSum(combinedTotal) : '',
+    },
+    totalDashRow: {},
   };
 }
 
@@ -309,8 +436,9 @@ function hasUserEdits(s: SheetState): boolean {
   ) {
     return true;
   }
-  return s.rows.some((row) =>
-    Object.values(row).some((val) => val.trim() !== '')
+  return (
+    s.rows1.some((row) => Object.values(row).some((val) => val.trim() !== '')) ||
+    s.rows2.some((row) => Object.values(row).some((val) => val.trim() !== ''))
   );
 }
 
@@ -322,15 +450,15 @@ export default function App() {
         const parsed = JSON.parse(saved) as Partial<SheetState>;
         if (
           parsed &&
-          Array.isArray(parsed.rows) &&
-          Array.isArray(parsed.columns) &&
-          Array.isArray(parsed.sizes) &&
-          parsed.columns.length >= MIN_COLS &&
-          parsed.header &&
-          parsed.sizeQty
+          Array.isArray(parsed.rows1) &&
+          Array.isArray(parsed.rows2) &&
+          parsed.header
         ) {
           return {
-            ...createInitialState(parsed.rows.length || 15),
+            ...createInitialState(
+              parsed.rows1.length || DEFAULT_TABLE_ROWS,
+              parsed.rows2.length || DEFAULT_TABLE_ROWS
+            ),
             ...parsed,
             zoom:
               typeof parsed.zoom === 'number'
@@ -342,7 +470,7 @@ export default function App() {
     } catch {
       // Ignore invalid local storage
     }
-    return createInitialState(15);
+    return createInitialState(DEFAULT_TABLE_ROWS, DEFAULT_TABLE_ROWS);
   });
 
   const [activePage, setActivePage] = useState<
@@ -392,6 +520,7 @@ export default function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<UploadedItem | null>(null);
   const [isParsing, setIsParsing] = useState(false);
+  const [parsingStatus, setParsingStatus] = useState<string | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -491,15 +620,10 @@ export default function App() {
           (!hasUserEdits(currentLocal) ||
             cloudDraft.updatedAtMs > currentLocal.localUpdatedAtMs)
         ) {
+          const { rows1, rows2 } = splitPayloadRows(cloudDraft.rows ?? []);
           setState({
             activeRecordId: cloudDraft.activeRecordId,
             zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, cloudDraft.zoom || 100)),
-            sizes: cloudDraft.sizes,
-            columns:
-              cloudDraft.columns.length >= MIN_COLS
-                ? cloudDraft.columns
-                : buildColumnsForSizes(cloudDraft.sizes),
-            rowCount: cloudDraft.rowCount,
             header: {
               buyer: cloudDraft.buyer,
               style: cloudDraft.style,
@@ -508,13 +632,8 @@ export default function App() {
               shipQty: cloudDraft.shipQty,
               color: cloudDraft.color,
             },
-            sizeQty: {
-              qty: cloudDraft.sizeQtyValues,
-              ctn: cloudDraft.sizeCtnValues,
-            },
-            rows: cloudDraft.rows,
-            totalRow: cloudDraft.totalRow,
-            totalDashRow: cloudDraft.totalDashRow,
+            rows1,
+            rows2,
             localUpdatedAtMs: cloudDraft.updatedAtMs,
           });
         }
@@ -598,117 +717,72 @@ export default function App() {
     }
     return undefined;
   }, [
-    state.rowCount,
-    state.columns.length,
-    state.sizes.length,
+    state.rows1.length,
+    state.rows2.length,
     uploads.length,
     isParsing,
     parseError,
   ]);
 
-  // ALWAYS AUTO-CALCULATE row TOTAL from size columns
-  const computedRows = useMemo(() => {
-    const hasTotalCol = state.columns.some((c) => c.id === 'total');
-    if (!hasTotalCol) return state.rows;
+  // TABLE 1 (PACKING-1 - ALL AUTO) live CTN NO range + TOTAL = CTN x (S+M+L+XL+XXL)
+  const table1Calc = useMemo(() => computeTableRows(state.rows1), [state.rows1]);
 
-    const activeSizeCols = state.columns.filter((c) => c.isSize);
-    if (activeSizeCols.length === 0) return state.rows;
-
-    return state.rows.map((row) => {
-      let hasAnySize = false;
-      let sum = 0;
-      for (const col of activeSizeCols) {
-        const raw = (row[col.id] ?? '').trim();
-        if (raw !== '') {
-          const num = Number(raw);
-          if (!Number.isNaN(num)) {
-            hasAnySize = true;
-            sum += num;
-          }
-        }
-      }
-      if (!hasAnySize) return row;
-      return {
-        ...row,
-        total: formatSum(sum),
-      };
-    });
-  }, [state.rows, state.columns]);
-
-  // ALWAYS AUTO-CALCULATE bottom TOTAL row from column values
-  const computedTotalRow = useMemo(() => {
-    const next = { ...state.totalRow };
-    for (const col of state.columns) {
-      if (NON_SUM_COLUMN_IDS.has(col.id)) continue;
-      let hasVal = false;
-      let sum = 0;
-      for (const row of computedRows) {
-        const raw = (row[col.id] ?? '').trim();
-        if (raw !== '') {
-          const num = Number(raw);
-          if (!Number.isNaN(num)) {
-            hasVal = true;
-            sum += num;
-          }
-        }
-      }
-      if (hasVal) {
-        next[col.id] = formatSum(sum);
-      }
-    }
-    return next;
-  }, [computedRows, state.columns, state.totalRow]);
+  // TABLE 2 (PACKING-2 - MANUAL) live CTN NO range + TOTAL = CTN x (S+M+L+XL+XXL)
+  const table2Calc = useMemo(() => computeTableRows(state.rows2), [state.rows2]);
 
   const applyParsedPackingList = (data: ParsedPackingListResponse) => {
     const extractedSizes = Array.isArray(data.sizes)
-      ? data.sizes.map((s) => String(s ?? '').trim()).filter(Boolean)
+      ? data.sizes.map((s) => String(s ?? '').trim().toUpperCase()).filter(Boolean)
       : [];
 
-    const nextSizes =
-      extractedSizes.length > 0 ? extractedSizes : [...DEFAULT_SIZES];
-    const nextColumns = buildColumnsForSizes(nextSizes);
+    const sizeIndexMap: Record<(typeof SIZE_COL_KEYS)[number], number> = {
+      s: extractedSizes.findIndex((x) => x === 'S' || x === 'SMALL'),
+      m: extractedSizes.findIndex((x) => x === 'M' || x === 'MEDIUM'),
+      l: extractedSizes.findIndex((x) => x === 'L' || x === 'LARGE'),
+      xl: extractedSizes.findIndex((x) => x === 'XL'),
+      xxl: extractedSizes.findIndex((x) => x === 'XXL' || x === '2XL'),
+    };
+
+    const hasExplicitSizeNames = Object.values(sizeIndexMap).some((idx) => idx >= 0);
 
     const extractedRows = Array.isArray(data.rows) ? data.rows : [];
+    const mappedRows: PackingRow[] = [];
 
-    // Populate SIZE - QTY box using explicit summary, totalRow, or summed extracted rows
-    const qtyBySize = nextSizes.map((_, sIdx) => {
-      const explicit = String(
-        data.sizeSummary?.qtyBySize?.[sIdx] ?? ''
-      ).trim();
-      if (explicit) return explicit;
+    for (const rawRow of extractedRows) {
+      const ctnVal = cleanNumericStr(rawRow.ctn);
+      const qArr = Array.isArray(rawRow.sizeQuantities)
+        ? rawRow.sizeQuantities
+        : [];
 
-      const fromTotalRow = String(
-        data.totalRow?.sizeQuantities?.[sIdx] ?? ''
-      ).trim();
-      if (fromTotalRow) return fromTotalRow;
+      const nextRow = createEmptyRow();
+      nextRow.gw = cleanNumericStr(rawRow.gw);
+      nextRow.nw = cleanNumericStr(rawRow.nw);
+      nextRow.ctn = ctnVal;
 
-      let sum = 0;
-      let hasAny = false;
-      for (const r of extractedRows) {
-        const v = String(r.sizeQuantities?.[sIdx] ?? '').trim();
-        if (v !== '' && !Number.isNaN(Number(v))) {
-          hasAny = true;
-          sum += Number(v);
-        }
+      if (hasExplicitSizeNames) {
+        SIZE_COL_KEYS.forEach((key) => {
+          const idx = sizeIndexMap[key];
+          if (idx >= 0 && idx < qArr.length) {
+            nextRow[key] = cleanNumericStr(qArr[idx]);
+          }
+        });
+      } else {
+        SIZE_COL_KEYS.forEach((key, idx) => {
+          if (idx < qArr.length) {
+            nextRow[key] = cleanNumericStr(qArr[idx]);
+          }
+        });
       }
-      return hasAny ? formatSum(sum) : '';
-    });
 
-    const ctnBySize = nextSizes.map((_, sIdx) =>
-      String(data.sizeSummary?.ctnBySize?.[sIdx] ?? '').trim()
-    );
-
-    const sumQtyValues = (): string => {
-      let sum = 0;
-      let hasAny = false;
-      for (const v of qtyBySize) {
-        if (v !== '' && !Number.isNaN(Number(v))) {
-          hasAny = true;
-          sum += Number(v);
-        }
+      const hasAnyValue =
+        nextRow.gw !== '' ||
+        nextRow.nw !== '' ||
+        nextRow.ctn !== '' ||
+        SIZE_COL_KEYS.some((k) => nextRow[k] !== '');
+      if (hasAnyValue) {
+        mappedRows.push(nextRow);
       }
-      return hasAny ? formatSum(sum) : '';
-    };
+    }
 
     const nextHeader: HeaderInfo = {
       buyer: String(data.header?.buyer ?? '').trim(),
@@ -717,29 +791,33 @@ export default function App() {
       order: String(data.header?.order ?? '').trim(),
       shipQty:
         String(data.header?.shipQty ?? '').trim() ||
-        String(data.totalRow?.total ?? '').trim() ||
-        sumQtyValues(),
+        String(data.totalRow?.total ?? '').trim(),
       color: String(data.header?.color ?? '').trim(),
     };
 
     setState((prev) => {
-      const keepRowCount = Math.min(MAX_ROWS, Math.max(MIN_ROWS, prev.rowCount || 15));
+      const targetLen = Math.min(
+        MAX_TABLE_ROWS,
+        Math.max(DEFAULT_TABLE_ROWS, mappedRows.length)
+      );
+      const filledRows1: PackingRow[] = [
+        ...mappedRows.slice(0, MAX_TABLE_ROWS),
+        ...Array.from(
+          { length: Math.max(0, targetLen - mappedRows.length) },
+          () => createEmptyRow()
+        ),
+      ];
       return {
         ...prev,
-        sizes: nextSizes,
-        columns: nextColumns,
-        rowCount: keepRowCount,
-        header: nextHeader,
-        sizeQty: {
-          qty: qtyBySize,
-          ctn: ctnBySize,
+        header: {
+          buyer: nextHeader.buyer || prev.header.buyer,
+          style: nextHeader.style || prev.header.style,
+          po: nextHeader.po || prev.header.po,
+          order: nextHeader.order || prev.header.order,
+          shipQty: nextHeader.shipQty || prev.header.shipQty,
+          color: nextHeader.color || prev.header.color,
         },
-        // Keep bottom big working table completely BLANK / EMPTY for manual entry
-        rows: Array.from({ length: keepRowCount }, () =>
-          createEmptyRow(nextColumns)
-        ),
-        totalRow: createEmptyRow(nextColumns),
-        totalDashRow: createEmptyRow(nextColumns),
+        rows1: filledRows1,
         localUpdatedAtMs: Date.now(),
       };
     });
@@ -748,33 +826,89 @@ export default function App() {
   const runAutoFill = async (itemsToParse: UploadedItem[]) => {
     if (itemsToParse.length === 0) return;
     setIsParsing(true);
+    setParsingStatus('Reading photo & auto-filling PACKING-1 (CTN & Size Qty)...');
     setParseError(null);
 
-    try {
+    const requestFiles = itemsToParse.map((item) => ({
+      name: item.name,
+      mimeType: item.mimeType,
+      base64Data: item.base64Data,
+    }));
+
+    const callParseApi = async (): Promise<{
+      ok: boolean;
+      status: number;
+      payload: ParsedPackingListResponse | null;
+      is503: boolean;
+      errorMessage: string;
+    }> => {
       const response = await fetch('/api/parse-packing-list', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          files: itemsToParse.map((item) => ({
-            name: item.name,
-            mimeType: item.mimeType,
-            base64Data: item.base64Data,
-          })),
-        }),
+        body: JSON.stringify({ files: requestFiles }),
       });
 
-      const payload = (await response.json()) as ParsedPackingListResponse;
-      if (!response.ok) {
-        throw new Error(payload.error || 'Could not extract packing list data.');
+      const rawText = await response.text();
+      let payload: ParsedPackingListResponse | null = null;
+      try {
+        payload = rawText ? (JSON.parse(rawText) as ParsedPackingListResponse) : null;
+      } catch {
+        payload = null;
       }
 
-      applyParsedPackingList(payload);
+      const rawError = payload?.error || rawText || '';
+      const is503 =
+        response.status === 503 ||
+        /\b503\b|UNAVAILABLE|high demand|overloaded|Server busy/i.test(rawError);
+
+      const cleanError = is503
+        ? 'Server busy, 2 min por abar try korun'
+        : rawError.trim().startsWith('{') || !rawError.trim()
+        ? 'Could not extract packing list data. Please try again.'
+        : rawError;
+
+      return {
+        ok: response.ok && Boolean(payload),
+        status: response.status,
+        payload,
+        is503,
+        errorMessage: cleanError,
+      };
+    };
+
+    try {
+      let attemptResult = await callParseApi();
+
+      if (!attemptResult.ok && attemptResult.is503) {
+        setParsingStatus('Server busy — retrying automatically in 10 seconds...');
+        await new Promise((resolve) => setTimeout(resolve, 10000));
+        setParsingStatus('Retrying photo upload...');
+        attemptResult = await callParseApi();
+      }
+
+      if (!attemptResult.ok || !attemptResult.payload) {
+        setParseError(
+          attemptResult.is503
+            ? 'Server busy, 2 min por abar try korun'
+            : attemptResult.errorMessage
+        );
+        return;
+      }
+
+      applyParsedPackingList(attemptResult.payload);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Failed to read packing list.';
-      setParseError(msg);
+      const rawMsg = err instanceof Error ? err.message : '';
+      const is503 = /\b503\b|UNAVAILABLE|high demand|overloaded|Server busy/i.test(rawMsg);
+      if (is503) {
+        setParseError('Server busy, 2 min por abar try korun');
+      } else if (rawMsg && !rawMsg.trim().startsWith('{')) {
+        setParseError(rawMsg);
+      } else {
+        setParseError('Failed to read packing list. Please try again.');
+      }
     } finally {
       setIsParsing(false);
+      setParsingStatus(null);
     }
   };
 
@@ -805,7 +939,7 @@ export default function App() {
 
       const nextUploads = [...uploadsRef.current, ...newItems];
       setUploads(nextUploads);
-      await runAutoFill(nextUploads);
+      await runAutoFill(newItems);
     } catch (err: unknown) {
       const msg =
         err instanceof Error ? err.message : 'Failed to read selected file.';
@@ -824,48 +958,47 @@ export default function App() {
     setPreviewItem((curr) => (curr?.id === id ? null : curr));
   };
 
-  const updateRowCell = (rowIndex: number, colId: string, value: string) => {
-    setState((prev) => {
-      const nextRows = [...prev.rows];
-      nextRows[rowIndex] = { ...nextRows[rowIndex], [colId]: value };
-      return { ...prev, rows: nextRows, localUpdatedAtMs: Date.now() };
-    });
-  };
-
-  const updateSummaryCell = (
-    target: 'totalRow' | 'totalDashRow',
-    colId: string,
-    value: string
-  ) => {
+  const updateHeaderField = (field: keyof HeaderInfo, value: string) => {
     setState((prev) => ({
       ...prev,
-      [target]: { ...prev[target], [colId]: value },
+      header: { ...prev.header, [field]: value },
       localUpdatedAtMs: Date.now(),
     }));
   };
 
-  const updateColumnLabel = (colId: string, label: string) => {
+  const updateTableRowCell = (
+    tableKey: 'rows1' | 'rows2',
+    rowIndex: number,
+    colId: string,
+    value: string
+  ) => {
     setState((prev) => {
-      if (colId.startsWith('size_')) {
-        const idx = Number(colId.replace('size_', ''));
-        if (!Number.isNaN(idx) && idx >= 0 && idx < prev.sizes.length) {
-          const nextSizes = [...prev.sizes];
-          nextSizes[idx] = label;
-          return {
-            ...prev,
-            sizes: nextSizes,
-            columns: prev.columns.map((c) =>
-              c.id === colId ? { ...c, label } : c
-            ),
-            localUpdatedAtMs: Date.now(),
-          };
-        }
-      }
+      const nextRows = [...prev[tableKey]];
+      nextRows[rowIndex] = { ...nextRows[rowIndex], [colId]: value };
+      return { ...prev, [tableKey]: nextRows, localUpdatedAtMs: Date.now() };
+    });
+  };
+
+  const handleTableRowDelta = (tableKey: 'rows1' | 'rows2', delta: number) => {
+    setState((prev) => {
+      const curr = prev[tableKey];
+      const nextCount = Math.min(
+        MAX_TABLE_ROWS,
+        Math.max(MIN_TABLE_ROWS, curr.length + delta)
+      );
+      if (nextCount === curr.length) return prev;
+      const nextRows =
+        nextCount > curr.length
+          ? [
+              ...curr,
+              ...Array.from({ length: nextCount - curr.length }, () =>
+                createEmptyRow()
+              ),
+            ]
+          : curr.slice(0, nextCount);
       return {
         ...prev,
-        columns: prev.columns.map((c) =>
-          c.id === colId ? { ...c, label } : c
-        ),
+        [tableKey]: nextRows,
         localUpdatedAtMs: Date.now(),
       };
     });
@@ -916,95 +1049,6 @@ export default function App() {
     pinchRef.current = null;
   };
 
-  const handleRowDelta = (delta: number) => {
-    setState((prev) => {
-      const nextCount = Math.min(
-        MAX_ROWS,
-        Math.max(MIN_ROWS, prev.rowCount + delta)
-      );
-      if (nextCount === prev.rowCount) return prev;
-      const nextRows =
-        nextCount > prev.rows.length
-          ? [
-              ...prev.rows,
-              ...Array.from({ length: nextCount - prev.rows.length }, () =>
-                createEmptyRow(prev.columns)
-              ),
-            ]
-          : prev.rows.slice(0, nextCount);
-      return {
-        ...prev,
-        rowCount: nextCount,
-        rows: nextRows,
-        localUpdatedAtMs: Date.now(),
-      };
-    });
-  };
-
-  const handleColDelta = (delta: number) => {
-    setState((prev) => {
-      const currLen = prev.columns.length;
-      const nextLen = Math.min(MAX_COLS, Math.max(MIN_COLS, currLen + delta));
-      if (nextLen === currLen) return prev;
-
-      const baseCols = buildColumnsForSizes(prev.sizes);
-      let nextColumns: ColumnDefRecord[];
-
-      if (delta > 0) {
-        if (currLen < baseCols.length) {
-          nextColumns = [...prev.columns, { ...baseCols[currLen] }];
-        } else {
-          const extraIndex = currLen - baseCols.length + 1;
-          const newCol: ColumnDefRecord = {
-            id: `extra_${Date.now()}_${extraIndex}`,
-            label: `COL ${currLen + 1}`,
-            headerBg:
-              EXTRA_COLUMN_COLORS[(extraIndex - 1) % EXTRA_COLUMN_COLORS.length],
-            editableHeader: true,
-          };
-          const lastCol = prev.columns[currLen - 1];
-          if (lastCol.id === 'total') {
-            nextColumns = [
-              ...prev.columns.slice(0, currLen - 1),
-              newCol,
-              lastCol,
-            ];
-          } else {
-            nextColumns = [...prev.columns, newCol];
-          }
-        }
-      } else {
-        if (currLen > baseCols.length) {
-          const lastCol = prev.columns[currLen - 1];
-          if (lastCol.id === 'total') {
-            nextColumns = [...prev.columns.slice(0, currLen - 2), lastCol];
-          } else {
-            nextColumns = prev.columns.slice(0, currLen - 1);
-          }
-        } else {
-          nextColumns = prev.columns.slice(0, currLen - 1);
-        }
-      }
-
-      const syncRow = (row: PackingRow): PackingRow => {
-        const synced: PackingRow = {};
-        for (const col of nextColumns) {
-          synced[col.id] = row[col.id] ?? '';
-        }
-        return synced;
-      };
-
-      return {
-        ...prev,
-        columns: nextColumns,
-        rows: prev.rows.map(syncRow),
-        totalRow: syncRow(prev.totalRow),
-        totalDashRow: syncRow(prev.totalDashRow),
-        localUpdatedAtMs: Date.now(),
-      };
-    });
-  };
-
   // SAVE button -> permanent History save (Firestore + localStorage)
   const handleSaveToHistory = useCallback(async () => {
     setIsSaving(true);
@@ -1017,11 +1061,7 @@ export default function App() {
         current.activeRecordId ||
         `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-      const payload: PackingListDataPayload = {
-        ...buildPayloadFromState(current),
-        rows: computedRows,
-        totalRow: computedTotalRow,
-      };
+      const payload: PackingListDataPayload = buildPayloadFromState(current);
       const fileName = formatRecordFileName(payload.style, payload.po);
 
       let savedRecord: SavedPackingList;
@@ -1069,7 +1109,7 @@ export default function App() {
     } finally {
       setIsSaving(false);
     }
-  }, [authUser, computedRows, computedTotalRow, historyItems]);
+  }, [authUser, historyItems]);
 
   // DELETE button -> clears current working sheet + draft
   const handleDeleteCurrentSheet = async () => {
@@ -1080,7 +1120,7 @@ export default function App() {
     }
     setUploads([]);
 
-    const fresh = createInitialState(15, true);
+    const fresh = createInitialState(DEFAULT_TABLE_ROWS, DEFAULT_TABLE_ROWS);
     setState((prev) => ({
       ...fresh,
       zoom: prev.zoom,
@@ -1097,19 +1137,10 @@ export default function App() {
   };
 
   const handleLoadFromHistory = (record: SavedPackingList) => {
-    const nextSizes =
-      record.sizes.length > 0 ? record.sizes : [...DEFAULT_SIZES];
-    const nextCols =
-      record.columns.length >= MIN_COLS
-        ? record.columns
-        : buildColumnsForSizes(nextSizes);
-
+    const { rows1, rows2 } = splitPayloadRows(record.rows ?? []);
     setState((prev) => ({
       ...prev,
       activeRecordId: record.id,
-      sizes: nextSizes,
-      columns: nextCols,
-      rowCount: Math.max(1, record.rows.length || record.rowCount || 15),
       header: {
         buyer: record.buyer,
         style: record.style,
@@ -1118,14 +1149,8 @@ export default function App() {
         shipQty: record.shipQty,
         color: record.color,
       },
-      sizeQty: {
-        qty: record.sizeQtyValues,
-        ctn: record.sizeCtnValues,
-      },
-      rows:
-        record.rows.length > 0 ? record.rows : [createEmptyRow(nextCols)],
-      totalRow: record.totalRow ?? createEmptyRow(nextCols),
-      totalDashRow: record.totalDashRow ?? createEmptyRow(nextCols),
+      rows1,
+      rows2,
       localUpdatedAtMs: Date.now(),
     }));
     setHistoryOpen(false);
@@ -1216,10 +1241,7 @@ export default function App() {
     window.print();
   };
 
-  const dataRowHeightMm =
-    state.rowCount <= 15 ? 9.5 : state.rowCount <= 20 ? 7.6 : 6.4;
   const scale = state.zoom / 100;
-  const sizeBoxColCount = 1 + state.sizes.length;
 
   const handleGoogleSignIn = async () => {
     setLoginError(null);
@@ -1687,102 +1709,46 @@ export default function App() {
   return (
     <div className="min-h-screen bg-sky-100/70 text-slate-900">
       {/* Blue Header Bar with White Text (Screen Only) */}
-      <header className="no-print sticky top-0 z-20 bg-blue-700 text-white border-b-2 border-blue-900 px-3 sm:px-5 py-2.5 shadow-sm">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          {/* Left: Back, Title, ROW, COL Steppers */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+      <header className="no-print sticky top-0 z-20 bg-blue-700 text-white border-b-2 border-blue-900 px-2.5 sm:px-5 py-2 shadow-sm">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-1.5 flex-nowrap">
+          {/* Left: < Back + PACKING LIST */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={() => {
                 setAdminUnlocked(false);
                 setActivePage('home');
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-blue-800 hover:bg-blue-900 border border-blue-500 rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-0.5 px-2 py-1 text-xs font-bold text-white bg-blue-800 hover:bg-blue-900 border border-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back
+              <span>Back</span>
             </button>
 
-            <span className="text-sm font-extrabold tracking-wide text-white px-1 hidden sm:inline">
+            <span className="text-xs sm:text-sm font-extrabold tracking-wide text-white truncate">
               PACKING LIST
             </span>
-
-            {/* ROW */}
-            <div className="inline-flex items-center gap-1 bg-blue-800 border border-blue-500 rounded-md px-1.5 py-1">
-              <span className="text-[11px] font-bold text-blue-100 mr-0.5 whitespace-nowrap">
-                ROW
-              </span>
-              <button
-                type="button"
-                aria-label="Remove row"
-                onClick={() => handleRowDelta(-1)}
-                disabled={state.rowCount <= MIN_ROWS}
-                className="w-7 h-7 inline-flex items-center justify-center rounded bg-white text-blue-900 hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="min-w-[24px] text-center text-xs font-bold font-mono-tabular text-white px-0.5 whitespace-nowrap">
-                {state.rowCount}
-              </span>
-              <button
-                type="button"
-                aria-label="Add row"
-                onClick={() => handleRowDelta(1)}
-                disabled={state.rowCount >= MAX_ROWS}
-                className="w-7 h-7 inline-flex items-center justify-center rounded bg-white text-blue-900 hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            {/* COL */}
-            <div className="inline-flex items-center gap-1 bg-blue-800 border border-blue-500 rounded-md px-1.5 py-1">
-              <span className="text-[11px] font-bold text-blue-100 mr-0.5 whitespace-nowrap">
-                COL
-              </span>
-              <button
-                type="button"
-                aria-label="Remove column"
-                onClick={() => handleColDelta(-1)}
-                disabled={state.columns.length <= MIN_COLS}
-                className="w-7 h-7 inline-flex items-center justify-center rounded bg-white text-blue-900 hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <span className="min-w-[24px] text-center text-xs font-bold font-mono-tabular text-white px-0.5 whitespace-nowrap">
-                {state.columns.length}
-              </span>
-              <button
-                type="button"
-                aria-label="Add column"
-                onClick={() => handleColDelta(1)}
-                disabled={state.columns.length >= MAX_COLS}
-                className="w-7 h-7 inline-flex items-center justify-center rounded bg-white text-blue-900 hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
           </div>
 
-          {/* Right: History, [📷] [Delete] [Print / PDF] */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Right: 5 Icon-Only Buttons (1. History, 2. Camera/Upload, 3. Printer/Print, 4. Trash/Delete red, 5. Save green) */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <button
               type="button"
+              aria-label="History"
+              title={`History (${historyItems.length})`}
               onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-800 hover:bg-blue-900 border border-blue-500 rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-white bg-blue-800 hover:bg-blue-900 border border-blue-500 rounded-md transition-colors shrink-0 cursor-pointer"
             >
-              <History className="w-3.5 h-3.5" />
-              History ({historyItems.length})
+              <History className="w-4 h-4" />
             </button>
 
-            {/* [📷] Photo/PDF/Camera Upload Icon */}
             <button
               type="button"
-              aria-label="Upload Packing List Photo, Gallery or PDF"
-              title="Upload Packing List (Camera / Gallery / PDF)"
+              aria-label="Upload"
+              title="Upload"
               onClick={() => setPickerOpen(true)}
               disabled={isParsing}
-              className="inline-flex items-center justify-center w-9 h-9 text-orange-600 bg-white hover:bg-orange-50 border border-orange-300 rounded-md transition-colors shrink-0 disabled:opacity-50"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-orange-600 bg-white hover:bg-orange-50 border border-orange-300 rounded-md transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
             >
               {isParsing ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1793,20 +1759,39 @@ export default function App() {
 
             <button
               type="button"
-              onClick={handleDeleteCurrentSheet}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 border border-red-400 rounded-md transition-colors whitespace-nowrap"
+              aria-label="Print"
+              title="Print"
+              onClick={handlePrint}
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-blue-900 bg-white hover:bg-blue-50 border border-blue-200 rounded-md transition-colors shrink-0 cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              Delete
+              <Printer className="w-4 h-4" />
             </button>
 
             <button
               type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-blue-900 bg-white hover:bg-blue-50 rounded-md transition-colors whitespace-nowrap"
+              aria-label="Delete"
+              title="Delete"
+              onClick={handleDeleteCurrentSheet}
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-white bg-red-600 hover:bg-red-700 border border-red-400 rounded-md transition-colors shrink-0 cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
-              Print / PDF
+              <Trash2 className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Save"
+              title="Save"
+              disabled={isSaving}
+              onClick={handleSaveToHistory}
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 text-white bg-emerald-600 hover:bg-emerald-700 border border-emerald-400 rounded-md transition-colors shrink-0 disabled:opacity-60 cursor-pointer"
+            >
+              {isSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : saveFeedback ? (
+                <Check className="w-4 h-4" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
             </button>
           </div>
         </div>
@@ -1817,7 +1802,7 @@ export default function App() {
             {isParsing && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-blue-900/70 border border-blue-400 rounded text-xs font-medium text-white">
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                <span>Reading packing list &amp; auto-filling all fields and sizes...</span>
+                <span>{parsingStatus || 'Reading photo & auto-filling PACKING-1 (CTN & Size Qty)...'}</span>
               </div>
             )}
             {parseError && (
@@ -1845,7 +1830,7 @@ export default function App() {
 
       {/* Scrollable + Pinch-Zoomable Sheet Stage */}
       <main
-        className="print-container w-full overflow-auto pb-24 py-4 sm:py-6 px-2 sm:px-4"
+        className="print-container w-full overflow-auto pb-8 py-4 sm:py-6 px-2 sm:px-4"
         style={{ touchAction: 'pan-x pan-y pinch-zoom' }}
         onTouchStart={handlePinchStart}
         onTouchMove={handlePinchMove}
@@ -1902,7 +1887,7 @@ export default function App() {
             }}
             className="a4-sheet shadow-md border border-slate-300"
           >
-            {/* Compact thumbnail preview strip ONLY if files were uploaded (never blocks table) */}
+            {/* Compact thumbnail preview strip ONLY if files were uploaded */}
             {uploads.length > 0 && (
               <div className="no-print mb-[3mm] flex flex-wrap items-center gap-1.5 max-h-[72px] overflow-y-auto p-1 border border-slate-200 bg-slate-50">
                 {uploads.map((item) => (
@@ -1958,24 +1943,23 @@ export default function App() {
               </div>
             </div>
 
-            {/* 2. Light Blue Info Box (Auto-Fill View-Only Section) */}
-            <table className="ruler-table mb-[3.5mm]">
+            {/* 2. Header Fields: BUYER, STYLE, PO, ORDER, SHIP QTY, COLOUR */}
+            <table className="ruler-table mb-[4mm]">
               <colgroup>
                 <col className="w-1/2" />
                 <col className="w-1/2" />
               </colgroup>
               <tbody>
-                <tr className="bg-[#E0F2FE]" style={{ height: '6.8mm' }}>
+                <tr className="bg-[#E0F2FE]" style={{ height: '7mm' }}>
                   <td className="px-2.5 py-0.5 align-middle">
                     <div className="flex items-center gap-1.5 text-[10px] leading-none">
                       <span className="font-bold whitespace-nowrap">BUYER :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
                         aria-label="Buyer"
                         value={state.header.buyer}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('buyer', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
@@ -1984,26 +1968,24 @@ export default function App() {
                       <span className="font-bold whitespace-nowrap">ORDER :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
                         aria-label="Order"
                         value={state.header.order}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('order', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
                 </tr>
-                <tr className="bg-[#E0F2FE]" style={{ height: '6.8mm' }}>
+                <tr className="bg-[#E0F2FE]" style={{ height: '7mm' }}>
                   <td className="px-2.5 py-0.5 align-middle">
                     <div className="flex items-center gap-1.5 text-[10px] leading-none">
                       <span className="font-bold whitespace-nowrap">STYLE :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
                         aria-label="Style"
                         value={state.header.style}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('style', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
@@ -2012,39 +1994,36 @@ export default function App() {
                       <span className="font-bold whitespace-nowrap">SHIP QTY :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
                         aria-label="Ship Quantity"
                         value={state.header.shipQty}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('shipQty', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
                 </tr>
-                <tr className="bg-[#E0F2FE]" style={{ height: '6.8mm' }}>
+                <tr className="bg-[#E0F2FE]" style={{ height: '7mm' }}>
                   <td className="px-2.5 py-0.5 align-middle">
                     <div className="flex items-center gap-1.5 text-[10px] leading-none">
                       <span className="font-bold whitespace-nowrap">PO :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
                         aria-label="PO"
                         value={state.header.po}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('po', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
                   <td className="px-2.5 py-0.5 align-middle">
                     <div className="flex items-center gap-1.5 text-[10px] leading-none">
-                      <span className="font-bold whitespace-nowrap">COLOR :</span>
+                      <span className="font-bold whitespace-nowrap">COLOUR :</span>
                       <input
                         type="text"
-                        readOnly
-                        tabIndex={-1}
-                        aria-label="Color"
+                        aria-label="Colour"
                         value={state.header.color}
-                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-medium text-black pb-[1px] pointer-events-none select-none"
+                        onChange={(e) => updateHeaderField('color', e.target.value)}
+                        className="w-full bg-transparent border-b border-black/75 outline-none text-[10px] font-semibold text-black pb-[1px]"
                       />
                     </div>
                   </td>
@@ -2052,264 +2031,269 @@ export default function App() {
               </tbody>
             </table>
 
-            {/* 3. Centered Small SIZE - QTY Box (Auto-Fill View-Only Section) */}
-            <div
-              className="mx-auto mb-[4mm]"
-              style={{
-                width: `${Math.min(180, Math.max(84, sizeBoxColCount * 19))}mm`,
-              }}
-            >
-              <div className="bg-[#15803D] text-white border border-b-0 border-black text-center py-[1mm]">
-                <span className="text-[10px] font-bold tracking-wider leading-none block">
-                  SIZE - QTY
-                </span>
+            {/* 3. TABLE 1 - PACKING-1 - ALL AUTO (with Photo Upload Auto-Fill) */}
+            <div className="mb-[5mm]">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-b-0 border-black px-2.5 py-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-extrabold tracking-wide text-blue-950">
+                    PACKING-1 (ALL AUTO)
+                  </span>
+                </div>
+
+                <div className="no-print flex items-center gap-1.5">
+
+                  <button
+                    type="button"
+                    aria-label="Remove PACKING-1 row"
+                    disabled={state.rows1.length <= MIN_TABLE_ROWS}
+                    onClick={() => handleTableRowDelta('rows1', -1)}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded bg-white border border-blue-300 text-blue-900 hover:bg-blue-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <span className="text-[10px] font-bold font-mono-tabular text-blue-950 min-w-[20px] text-center">
+                    {state.rows1.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Add PACKING-1 row"
+                    disabled={state.rows1.length >= MAX_TABLE_ROWS}
+                    onClick={() => handleTableRowDelta('rows1', 1)}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded bg-white border border-blue-300 text-blue-900 hover:bg-blue-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
+
               <table className="ruler-table font-mono-tabular">
                 <colgroup>
-                  {Array.from({ length: sizeBoxColCount }).map((_, idx) => (
+                  {PACKING_TABLE_COLUMNS.map((col) => (
                     <col
-                      key={idx}
-                      style={{ width: `${100 / sizeBoxColCount}%` }}
+                      key={col.id}
+                      style={{
+                        width:
+                          col.id === 'ctnNo'
+                            ? '12%'
+                            : col.id === 'total'
+                              ? '13%'
+                              : col.id === 'xxl'
+                                ? '10%'
+                                : col.id === 'gw' || col.id === 'nw' || col.id === 'ctn'
+                                  ? '9%'
+                                  : '9.5%',
+                      }}
                     />
                   ))}
                 </colgroup>
+                <thead>
+                  <tr style={{ height: '7.2mm' }}>
+                    {PACKING_TABLE_COLUMNS.map((col) => (
+                      <th
+                        key={col.id}
+                        style={{ backgroundColor: '#1D4ED8', height: '7.2mm' }}
+                        className="text-center text-[10px] font-extrabold text-white px-0.5 py-0 whitespace-nowrap"
+                      >
+                        {col.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
                 <tbody>
-                  <tr className="bg-[#F0FDF4]" style={{ height: '5.6mm' }}>
-                    <td className="text-center text-[9.5px] font-bold">SIZE</td>
-                    {state.sizes.map((sz, idx) => (
-                      <td
-                        key={idx}
-                        className="p-0 text-center"
-                        style={{ height: '5.6mm' }}
-                      >
-                        <input
-                          type="text"
-                          readOnly
-                          tabIndex={-1}
-                          aria-label={`Size label ${idx + 1}`}
-                          value={sz}
-                          style={{ height: '5.6mm' }}
-                          className="w-full block bg-transparent text-center text-[9.5px] font-bold text-black outline-none px-0.5 pointer-events-none select-none"
-                        />
-                      </td>
+                  {table1Calc.computed.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="bg-white" style={{ height: '7.2mm' }}>
+                      {PACKING_TABLE_COLUMNS.map((col) => {
+                        const isAuto = col.id === 'ctnNo' || col.id === 'total';
+                        const cellVal = row[col.id] ?? '';
+                        const isEmpty = cellVal.trim() === '';
+                        return (
+                          <td key={col.id} className="p-0 align-middle" style={{ height: '7.2mm' }}>
+                            <input
+                              type="text"
+                              inputMode={isAuto ? undefined : 'decimal'}
+                              readOnly={isAuto}
+                              tabIndex={isAuto ? -1 : undefined}
+                              aria-label={`PACKING-1 Row ${rowIndex + 1} ${col.label}`}
+                              value={cellVal}
+                              onChange={
+                                isAuto
+                                  ? undefined
+                                  : (e) =>
+                                      updateTableRowCell(
+                                        'rows1',
+                                        rowIndex,
+                                        col.id,
+                                        e.target.value
+                                      )
+                              }
+                              style={{ height: '7.2mm' }}
+                              className={`w-full block text-center text-[10px] text-black outline-none px-0.5 transition-colors ${
+                                isAuto
+                                  ? 'bg-slate-50 font-bold pointer-events-none select-none'
+                                  : isEmpty
+                                    ? 'bg-[#FEF9C3] font-medium'
+                                    : 'bg-white font-medium'
+                              }`}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+
+                  {/* PACKING-1 TOTAL Row */}
+                  <tr className="bg-[#FDE047]" style={{ height: '8mm' }}>
+                    <td className="text-center text-[10px] text-black px-0.5" />
+                    <td className="text-center text-[10px] text-black px-0.5" />
+                    <td className="text-center text-[10.5px] font-extrabold text-black px-0.5">
+                      TOTAL
+                    </td>
+                    <td className="text-center text-[11px] font-extrabold text-black px-0.5">
+                      {table1Calc.hasAnyCtn ? formatSum(table1Calc.totalCtn) : ''}
+                    </td>
+                    {SIZE_COL_KEYS.map((key) => (
+                      <td key={key} className="text-center text-[10px] text-black px-0.5" />
                     ))}
-                  </tr>
-                  <tr className="bg-white" style={{ height: '5.6mm' }}>
-                    <td className="text-center text-[9.5px] font-bold">QTY</td>
-                    {state.sizes.map((sz, idx) => (
-                      <td
-                        key={idx}
-                        className="p-0 text-center"
-                        style={{ height: '5.6mm' }}
-                      >
-                        <input
-                          type="text"
-                          readOnly
-                          tabIndex={-1}
-                          aria-label={`QTY ${sz}`}
-                          value={state.sizeQty.qty[idx] ?? ''}
-                          style={{ height: '5.6mm' }}
-                          className="w-full block bg-transparent text-center text-[9.5px] font-medium text-black outline-none px-0.5 pointer-events-none select-none"
-                        />
-                      </td>
-                    ))}
-                  </tr>
-                  <tr className="bg-white" style={{ height: '5.6mm' }}>
-                    <td className="text-center text-[9.5px] font-bold">CTN</td>
-                    {state.sizes.map((sz, idx) => (
-                      <td
-                        key={idx}
-                        className="p-0 text-center"
-                        style={{ height: '5.6mm' }}
-                      >
-                        <input
-                          type="text"
-                          readOnly
-                          tabIndex={-1}
-                          aria-label={`CTN ${sz}`}
-                          value={state.sizeQty.ctn[idx] ?? ''}
-                          style={{ height: '5.6mm' }}
-                          className="w-full block bg-transparent text-center text-[9.5px] font-medium text-black outline-none px-0.5 pointer-events-none select-none"
-                        />
-                      </td>
-                    ))}
+                    <td className="text-center text-[11px] font-extrabold text-black px-0.5">
+                      {table1Calc.hasAnyTotal ? formatSum(table1Calc.totalQty) : ''}
+                    </td>
                   </tr>
                 </tbody>
               </table>
             </div>
 
-            {/* 4. Main Dynamic-Column Table (Equal Width Cells, Separate Borders, No Merged Cells) */}
-            <table className="ruler-table font-mono-tabular">
-              <colgroup>
-                {state.columns.map((col) => (
-                  <col
-                    key={col.id}
-                    style={{ width: `${100 / state.columns.length}%` }}
-                  />
-                ))}
-              </colgroup>
-              <thead>
-                <tr style={{ height: '7.4mm' }}>
-                  {state.columns.map((col) => (
-                    <th
-                      key={col.id}
-                      style={{ backgroundColor: '#1D4ED8', height: '7.4mm' }}
-                      className="text-center text-[9.5px] font-extrabold text-white px-0.5 py-0 tracking-tight whitespace-nowrap overflow-hidden"
-                    >
-                      {col.editableHeader ? (
-                        <input
-                          type="text"
-                          aria-label={`Column header ${col.label}`}
-                          value={col.label}
-                          onChange={(e) =>
-                            updateColumnLabel(col.id, e.target.value)
-                          }
-                          style={{ height: '7.4mm' }}
-                          className="w-full block bg-transparent text-center text-[9.5px] font-extrabold text-white outline-none px-0.5"
-                        />
-                      ) : (
-                        col.label
-                      )}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {computedRows.map((row, rowIndex) => (
-                  <tr
-                    key={rowIndex}
-                    className="bg-white"
-                    style={{ height: `${dataRowHeightMm}mm` }}
+            {/* 4. TABLE 2 - PACKING-2 - MANUAL */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50 border border-b-0 border-black px-2.5 py-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-extrabold tracking-wide text-emerald-950">
+                    PACKING-2 (MANUAL)
+                  </span>
+                </div>
+
+                <div className="no-print flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Remove PACKING-2 row"
+                    disabled={state.rows2.length <= MIN_TABLE_ROWS}
+                    onClick={() => handleTableRowDelta('rows2', -1)}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
                   >
-                    {state.columns.map((col) => {
-                      const isAutoSumTotal = col.id === 'total';
-                      const cellVal = row[col.id] ?? '';
-                      const isEmpty = cellVal.trim() === '';
-                      return (
-                        <td
-                          key={col.id}
-                          className="p-0 align-middle"
-                          style={{ height: `${dataRowHeightMm}mm` }}
-                        >
-                          <input
-                            type="text"
-                            readOnly={isAutoSumTotal}
-                            tabIndex={isAutoSumTotal ? -1 : undefined}
-                            aria-label={`Row ${rowIndex + 1} ${col.label}`}
-                            value={cellVal}
-                            onChange={
-                              isAutoSumTotal
-                                ? undefined
-                                : (e) =>
-                                    updateRowCell(rowIndex, col.id, e.target.value)
-                            }
-                            style={{ height: `${dataRowHeightMm}mm` }}
-                            className={`w-full block text-center text-[9.5px] text-black outline-none px-0.5 transition-colors ${
-                              isAutoSumTotal
-                                ? 'bg-white font-bold pointer-events-none select-none'
-                                : isEmpty
-                                  ? 'bg-[#FEF9C3] font-medium'
-                                  : 'bg-white font-medium'
-                            }`}
-                          />
-                        </td>
-                      );
-                    })}
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <span className="text-[10px] font-bold font-mono-tabular text-emerald-950 min-w-[20px] text-center">
+                    {state.rows2.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Add PACKING-2 row"
+                    disabled={state.rows2.length >= MAX_TABLE_ROWS}
+                    onClick={() => handleTableRowDelta('rows2', 1)}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded bg-white border border-emerald-400 text-emerald-900 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              <table className="ruler-table font-mono-tabular">
+                <colgroup>
+                  {PACKING_TABLE_COLUMNS.map((col) => (
+                    <col
+                      key={col.id}
+                      style={{
+                        width:
+                          col.id === 'ctnNo'
+                            ? '12%'
+                            : col.id === 'total'
+                              ? '13%'
+                              : col.id === 'xxl'
+                                ? '10%'
+                                : col.id === 'gw' || col.id === 'nw' || col.id === 'ctn'
+                                  ? '9%'
+                                  : '9.5%',
+                      }}
+                    />
+                  ))}
+                </colgroup>
+                <thead>
+                  <tr style={{ height: '7.2mm' }}>
+                    {PACKING_TABLE_COLUMNS.map((col) => (
+                      <th
+                        key={col.id}
+                        style={{ backgroundColor: '#15803D', height: '7.2mm' }}
+                        className="text-center text-[10px] font-extrabold text-white px-0.5 py-0 whitespace-nowrap"
+                      >
+                        {col.label}
+                      </th>
+                    ))}
                   </tr>
-                ))}
+                </thead>
+                <tbody>
+                  {table2Calc.computed.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="bg-white" style={{ height: '7.2mm' }}>
+                      {PACKING_TABLE_COLUMNS.map((col) => {
+                        const isAuto = col.id === 'ctnNo' || col.id === 'total';
+                        const cellVal = row[col.id] ?? '';
+                        const isEmpty = cellVal.trim() === '';
+                        return (
+                          <td key={col.id} className="p-0 align-middle" style={{ height: '7.2mm' }}>
+                            <input
+                              type="text"
+                              inputMode={isAuto ? undefined : 'decimal'}
+                              readOnly={isAuto}
+                              tabIndex={isAuto ? -1 : undefined}
+                              aria-label={`PACKING-2 Row ${rowIndex + 1} ${col.label}`}
+                              value={cellVal}
+                              onChange={
+                                isAuto
+                                  ? undefined
+                                  : (e) =>
+                                      updateTableRowCell(
+                                        'rows2',
+                                        rowIndex,
+                                        col.id,
+                                        e.target.value
+                                      )
+                              }
+                              style={{ height: '7.2mm' }}
+                              className={`w-full block text-center text-[10px] text-black outline-none px-0.5 transition-colors ${
+                                isAuto
+                                  ? 'bg-slate-50 font-bold pointer-events-none select-none'
+                                  : isEmpty
+                                    ? 'bg-[#FEF9C3] font-medium'
+                                    : 'bg-white font-medium'
+                              }`}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
 
-                {/* TOTAL Row — Bright Yellow, Black Bold, Big Font */}
-                <tr className="bg-[#FDE047]" style={{ height: '8.4mm' }}>
-                  {state.columns.map((col, colIndex) =>
-                    colIndex === 0 ? (
-                      <td
-                        key={col.id}
-                        style={{ height: '8.4mm' }}
-                        className="text-center text-[11px] font-extrabold text-black px-0.5"
-                      >
-                        TOTAL
-                      </td>
-                    ) : (
-                      <td
-                        key={col.id}
-                        className="p-0 align-middle"
-                        style={{ height: '8.4mm' }}
-                      >
-                        <input
-                          type="text"
-                          readOnly
-                          tabIndex={-1}
-                          aria-label={`Total ${col.label}`}
-                          value={computedTotalRow[col.id] ?? ''}
-                          style={{ height: '8.4mm' }}
-                          className="w-full block bg-transparent text-center text-[11px] font-extrabold text-black outline-none px-0.5 pointer-events-none select-none"
-                        />
-                      </td>
-                    )
-                  )}
-                </tr>
-
-                {/* TOTAL - Row — Light Red, Separate Borders */}
-                <tr className="bg-[#FEE2E2]" style={{ height: '7.8mm' }}>
-                  {state.columns.map((col, colIndex) =>
-                    colIndex === 0 ? (
-                      <td
-                        key={col.id}
-                        style={{ height: '7.8mm' }}
-                        className="text-center text-[9.5px] font-extrabold text-black px-0.5"
-                      >
-                        TOTAL -
-                      </td>
-                    ) : (
-                      <td
-                        key={col.id}
-                        className="p-0 align-middle"
-                        style={{ height: '7.8mm' }}
-                      >
-                        <input
-                          type="text"
-                          aria-label={`Total minus ${col.label}`}
-                          value={state.totalDashRow[col.id] ?? ''}
-                          onChange={(e) =>
-                            updateSummaryCell(
-                              'totalDashRow',
-                              col.id,
-                              e.target.value
-                            )
-                          }
-                          style={{ height: '7.8mm' }}
-                          className="w-full block bg-transparent text-center text-[9.5px] font-bold text-black outline-none px-0.5"
-                        />
-                      </td>
-                    )
-                  )}
-                </tr>
-              </tbody>
-            </table>
+                  {/* PACKING-2 TOTAL Row */}
+                  <tr className="bg-[#FDE047]" style={{ height: '8mm' }}>
+                    <td className="text-center text-[10px] text-black px-0.5" />
+                    <td className="text-center text-[10px] text-black px-0.5" />
+                    <td className="text-center text-[10.5px] font-extrabold text-black px-0.5">
+                      TOTAL
+                    </td>
+                    <td className="text-center text-[11px] font-extrabold text-black px-0.5">
+                      {table2Calc.hasAnyCtn ? formatSum(table2Calc.totalCtn) : ''}
+                    </td>
+                    {SIZE_COL_KEYS.map((key) => (
+                      <td key={key} className="text-center text-[10px] text-black px-0.5" />
+                    ))}
+                    <td className="text-center text-[11px] font-extrabold text-black px-0.5">
+                      {table2Calc.hasAnyTotal ? formatSum(table2Calc.totalQty) : ''}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </main>
-
-      {/* Always-Visible Big Orange Bottom SAVE Bar (Screen Only) */}
-      <div className="no-print fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t-2 border-blue-200 px-4 py-2.5 shadow-lg">
-        <div className="max-w-6xl mx-auto flex items-center justify-center">
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={handleSaveToHistory}
-            className="w-full sm:w-auto min-w-[220px] inline-flex items-center justify-center gap-2 px-8 py-3 text-sm sm:text-base font-extrabold tracking-wider text-white bg-orange-500 hover:bg-orange-600 disabled:opacity-60 rounded-lg shadow-md transition-colors cursor-pointer"
-          >
-            {isSaving ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : saveFeedback ? (
-              <Check className="w-5 h-5" />
-            ) : (
-              <Save className="w-5 h-5" />
-            )}
-            {saveFeedback ? 'SAVED!' : 'SAVE PACKING LIST'}
-          </button>
-        </div>
-      </div>
 
       {/* Hidden Multi-Source File Inputs */}
       <input
