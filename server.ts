@@ -111,6 +111,14 @@ async function startServer() {
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '25mb' }));
 
+  app.get('/api/download-single-html', (_req, res) => {
+    const singleFilePath = path.resolve(__dirname, 'github-export', 'index.html');
+    if (!fs.existsSync(singleFilePath)) {
+      return res.status(404).send('Single-file export not generated yet.');
+    }
+    return res.download(singleFilePath, 'index.html');
+  });
+
   app.post('/api/parse-packing-list', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -158,15 +166,19 @@ async function startServer() {
       }
 
       parts.push({
-        text: `Extract all structured garment packing list details from the attached image(s)/PDF(s).
+        text: `Extract structured garment packing list details from the attached image(s)/PDF(s) for PACKING-1 auto-fill.
 
 Rules:
-1. Extract header fields: BUYER, STYLE, PO, ORDER, SHIP QTY (total pcs/qty), COLOR. If a field is missing, return "".
-2. Detect the EXACT garment size columns present in the packing list (for example: ["28","30","32","34","36","38"], or ["S","M","L"], or ["XS","S","M","L","XL","XXL"], etc.). Keep the exact order and exact labels from the document. Never replace numeric sizes like 28,30,32 with S,M,L.
-3. Extract the SIZE-QTY / CTN summary values per size if shown in a summary box or calculate per-size totals if clearly present. Keep qtyBySize and ctnBySize aligned with the exact length/order of "sizes".
-4. Extract every carton/color line row in the packing list table. Keep "sizeQuantities" aligned with the exact length and order of "sizes". Preserve carton ranges like "1-10" in ctnNo.
-5. Extract the grand TOTAL row values (gw, nw, ctn, sizeQuantities, total).
-6. Return clean strings for all values (no currency or extra commentary).`,
+1. Extract header fields: BUYER, STYLE, PO, ORDER, SHIP QTY (total pcs/qty), COLOR (COLOUR). If a field is missing, return "".
+2. Detect the garment size columns present (e.g. ["S","M","L","XL","XXL"] or whatever size columns appear). Keep exact order and labels.
+3. For each carton/size row in the packing table, extract:
+   - gw: gross weight (G.W) for that row as a plain number string, or "".
+   - nw: net weight (N.W) for that row as a plain number string, or "".
+   - ctn: numeric carton count for that row (e.g. "10", "15") as a plain number string (no text).
+   - sizeQuantities: pieces per carton for each size column matching the exact order and length of "sizes" (e.g. if 10 cartons have 20 pcs of size S per carton, put "20"). Put "" for empty sizes.
+   - total: row total pieces if shown, or "".
+4. Do NOT include MIX CARTON or extra summary columns as rows; only extract real carton data rows.
+5. Return clean plain strings for all numeric fields (no commas, units, or extra text).`,
       });
 
       const response = await ai.models.generateContent({
@@ -194,10 +206,48 @@ Rules:
       const parsed = JSON.parse(cleanedJson);
       return res.json(parsed);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to parse packing list.';
-      console.error('Error parsing packing list:', message);
-      return res.status(500).json({ error: message });
+      const rawMessage =
+        err instanceof Error ? err.message : String(err ?? 'Failed to parse packing list.');
+      const errObj = err as { status?: number; code?: number; message?: string };
+      console.error('Error parsing packing list:', rawMessage);
+
+      let parsedErrorCode: number | undefined = errObj?.status ?? errObj?.code;
+      let parsedErrorText = rawMessage;
+      const trimmed = rawMessage.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsedErr = JSON.parse(trimmed) as {
+            error?: { code?: number; status?: string; message?: string };
+            code?: number;
+            status?: string;
+            message?: string;
+          };
+          parsedErrorCode = parsedErrorCode ?? parsedErr.error?.code ?? parsedErr.code;
+          const nestedMsg = parsedErr.error?.message || parsedErr.message;
+          if (nestedMsg) {
+            parsedErrorText = nestedMsg;
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+
+      const isBusy503 =
+        parsedErrorCode === 503 ||
+        /\b503\b|UNAVAILABLE|high demand|overloaded|Service Unavailable/i.test(rawMessage);
+
+      if (isBusy503) {
+        return res.status(503).json({
+          error: 'Server busy, 2 min por abar try korun',
+        });
+      }
+
+      const safeMessage =
+        parsedErrorText.trim().startsWith('{') || parsedErrorText.length > 180
+          ? 'Could not read packing list. Please try again.'
+          : parsedErrorText;
+
+      return res.status(500).json({ error: safeMessage });
     }
   });
 
